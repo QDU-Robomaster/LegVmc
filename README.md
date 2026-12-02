@@ -13,7 +13,7 @@ LegVmc 是库型模块（`standalone: false`），提供一个计算类，在调
 - `VMCsolve(phi1, phi4, eulrPit, d_eulrPit, omega1, omega4, dt)`：正解。输入后、前大腿角度 `phi1`、`phi4`，机体 pitch 及其角速度，两个关节角速度，返回 `std::tuple{L0, d_L0, theta, d_theta}`（虚拟腿长、腿长变化率、摆角、摆角速度），同时更新 `GetFeedback()` 中的对应字段。
 - `VMCinserve(phi1, phi4, Tp, F0)`：逆解。用上一次 `VMCsolve()` 得到的几何量构造雅可比矩阵，把沿腿推力 `F0` 和摆力矩 `Tp` 换算成两个关节力矩，返回 `std::tuple{torque_set[0], torque_set[1]}`。
 - `GndDetector(T1, T2, imu_accl_z, theta, d_theta, dt)`：由两个关节反馈力矩反解虚拟腿推力 `F`（含弹簧力）和摆力矩 `Tp`，计算地面支持力 `Fn = F·cos(theta) + Tp·sin(theta) / L0`，结果为 NaN 时沿用上一次的值，再经 10 Hz 二阶低通后返回。调用顺序在 `VMCsolve()` 与 `VMCinserve()` 之后。
-- `GetSpringForce()`：按内置的弹簧几何与刚度常数计算弹簧沿腿方向的推力。
+- `GetSpringForce()`：按内置的弹簧几何与刚度常数计算弹簧沿腿方向的推力。**更换气弹簧为400N，修改了新版腿长对应的拟合函数，现在按腿长l拟合为三阶行列式**
 - `MaxFnSolve(target_tor)`：按当前雅可比矩阵计算给定关节力矩对应的推力。
 - `LqrKCalc(coe, len)`：三次多项式 `coe[0]·len³ + coe[1]·len² + coe[2]·len + coe[3]`，用于按腿长插值 LQR 增益。
 - `Lqr2KCalc(coe, len1, len2)`：二元二次多项式（6 个系数），用于按左右腿长插值增益。

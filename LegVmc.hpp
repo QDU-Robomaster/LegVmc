@@ -62,10 +62,10 @@ class LegVmc
    * @param param 连杆尺寸参数。
    *              Link dimension parameters.
    */
-  LegVmc(const Param& param = {.leg_4 = 0.25,
-                               .leg_1 = 0.25,
-                               .leg_3 = 0.215,
-                               .leg_2 = 0.215,
+  LegVmc(const Param& param = {.leg_4 = 0.266,
+                               .leg_1 = 0.266,
+                               .leg_3 = 0.196,
+                               .leg_2 = 0.196,
                                .hip_length = 1e-05})
       : param_(param)
   {
@@ -180,18 +180,12 @@ x  ---------> 0
                               this->vmc_leg_.YC * this->vmc_leg_.YC);
     this->vmc_leg_.phi0 =
         atan2f(this->vmc_leg_.YC, (this->vmc_leg_.XC - this->param_.hip_length / 2.0f));
-    /* 以下常数由弹簧连杆的受力推导得到 */
-    vmc_leg_.n_angle = (3.1415926f - phi1 + vmc_leg_.phi2) - 0.21467f;
-    vmc_leg_.n_length = sqrtf(0.043304f - 0.0202f * cosf(vmc_leg_.n_angle));
-
-    vmc_leg_.x_length =
-        0.202f * sqrtf(1.0f - powf((powf(vmc_leg_.n_length, 2) + 0.040804f - 0.0025f) /
-                                       (0.404f * vmc_leg_.n_length),
-                                   2));
-    float k_spring = -0.5f * vmc_leg_.L0 + 1.3f;
-    k_spring = std::clamp(k_spring, 1.0f, 1.5f);
-    vmc_leg_.spring_torque = 475.0f * vmc_leg_.x_length / 0.25f;
-    vmc_leg_.force_angle = sinf(std::numbers::pi / 2 + vmc_leg_.phi2 - vmc_leg_.phi0);
+    /* 气弹簧支持力按腿长拟合，l 为腿长 L0（m）：
+     * F(l) = 89.6759 + 9.31984·l − 7.26438·l² − 4.38682·l³，单位 N。*/
+    float l_spring = vmc_leg_.L0;
+    feedback_.spring_force = 89.6759f + 9.31984f * l_spring -
+                             7.26438f * l_spring * l_spring -
+                             4.38682f * l_spring * l_spring * l_spring;
 
     this->vmc_leg_.alpha = 1.571f - this->vmc_leg_.phi0;
 
@@ -225,17 +219,16 @@ x  ---------> 0
     return std::make_tuple(vmc_leg_.L0, vmc_leg_.d_L0, vmc_leg_.theta, vmc_leg_.d_theta);
   }
   /**
-   * @brief 按内置的弹簧几何与刚度常数计算弹簧沿腿方向的推力。
-   *        Compute the spring thrust along the leg from the built-in spring geometry
-   *        and stiffness constants.
+   * @brief 返回最近一次 `VMCsolve()` 算出的气弹簧沿腿方向的推力。
+   *        Return the gas-spring thrust along the leg computed by the latest
+   *        `VMCsolve()` call.
    *
    * @return 弹簧推力 (N)。
    *         Spring thrust (N).
    */
   float GetSpringForce()
   {
-    /* 弹簧力计算 */
-    feedback_.spring_force = 2.0f * vmc_leg_.spring_torque * vmc_leg_.force_angle;
+    /* 弹簧力已在 VMCsolve() 里按 θ/γ 公式算好并缓存 */
     return feedback_.spring_force;
   }
   /**
@@ -305,40 +298,32 @@ x  ---------> 0
   }
 
   /**
-   * @brief 由关节反馈力矩估计虚拟腿推力、摆力矩和地面支持力，结果经 10 Hz 二阶低通
-   *        滤波。使用 `VMCsolve()` 与 `VMCinserve()` 的中间量，在二者之后调用。
-   *        Estimate the virtual leg thrust, the swing torque and the ground support
-   *        force from the joint feedback torques, with the result passed through a
-   *        10 Hz second-order low-pass filter. It uses intermediate values of
-   *        `VMCsolve()` and `VMCinserve()` and is called after both.
+   * @brief 由当前关节力矩估计地面支持力，使用 VMC 解算的雅可比矩阵。
+   *        Estimate ground support force from current joint torques and the VMC Jacobian.
    *
    * @param T1 `phi1` 对应关节的反馈力矩 (N·m)。
    *           Feedback torque of the joint of `phi1` (N·m).
    * @param T2 `phi4` 对应关节的反馈力矩 (N·m)。
    *           Feedback torque of the joint of `phi4` (N·m).
-   * @param imu_accl_z 机体 z 向加速度，保留参数。
-   *                   Body z acceleration, a reserved parameter.
    * @param theta 虚拟腿摆角 (rad)。
    *              Virtual leg swing angle (rad).
-   * @param d_theta 虚拟腿摆角速度 (rad/s)，保留参数。
-   *                Virtual leg swing angular velocity (rad/s), a reserved parameter.
-   * @param dt 滤波周期 (s)。
-   *           Filter period (s).
-   * @return 滤波后的地面支持力 (N)。
-   *         Filtered ground support force (N).
+   * @param dt 控制周期 (s)。
+   *           Control period (s).
+   * @return 经 10 Hz 二阶低通后的地面支持力 (N)。
+   *         Ground support force (N) after a 10 Hz second-order low-pass filter.
    */
-  float GndDetector(float T1, float T2, float imu_accl_z, float theta, float d_theta,
-                    float dt)
+  float GndDetector(float T1, float T2, float theta, float dt)
   {
-    vmc_leg_.F = GetSpringForce() +
-                 (vmc_leg_.j22 * T1 - vmc_leg_.j12 * T2) /
-                     (vmc_leg_.j11 * vmc_leg_.j22 - vmc_leg_.j12 * vmc_leg_.j21);
+    /* 地面支持力 = 空气弹簧推力 + 关节力矩反解推力 */
+    /* Ground support force = gas-spring thrust + joint-torque derived thrust */
+    vmc_leg_.F = GetSpringForce() + (vmc_leg_.j22 * T1 - vmc_leg_.j12 * T2) /
+                 (vmc_leg_.j11 * vmc_leg_.j22 - vmc_leg_.j12 * vmc_leg_.j21);
     vmc_leg_.Tp = (-vmc_leg_.j21 * T1 + vmc_leg_.j11 * T2) /
                   (vmc_leg_.j11 * vmc_leg_.j22 - vmc_leg_.j12 * vmc_leg_.j21);
 
     vmc_leg_.Fn = vmc_leg_.F * cosf(theta) + vmc_leg_.Tp * sinf(theta) / vmc_leg_.L0;
 
-    if (std::isnan(vmc_leg_.Fn))
+    if (!std::isfinite(vmc_leg_.Fn))
     {
       vmc_leg_.Fn = vmc_leg_.last_Fn;
     }
@@ -391,42 +376,10 @@ x  ---------> 0
     return (coe[0] + coe[1] * len1 + coe[2] * len2 + coe[3] * len1 * len1 +
             coe[4] * len1 * len2 + coe[5] * len2 * len2);
   }
-  /**
-   * @brief 二阶低通滤波，与 `GndDetector()` 共用同一组滤波状态。
-   *        Second-order low-pass filter that shares its filter state with
-   *        `GndDetector()`.
-   *
-   * @param sample 输入采样值。
-   *               Input sample.
-   * @param cut_freq 截止频率 (Hz)。
-   *                 Cut-off frequency (Hz).
-   * @param dt 采样周期 (s)。
-   *           Sampling period (s).
-   * @return 滤波输出。
-   *         Filter output.
-   */
-  float LowpassFilter(float sample, float cut_freq, float dt)
-  {
-    float k = cut_freq * 3.14159265f * dt;
-    float k2 = k * k;
-    float a0 = 1.0f + 1.41421356f * k + k2;
-    float b = k2 / a0;
-    float a1 = 2.0f * (k2 - 1.0f) / a0;
-    float a2 = (1.0f - 1.41421356f * k + k2) / a0;
-
-    float out = b * sample + 2.0f * b * vmc_leg_.lpf_x1_ + b * vmc_leg_.lpf_x2_ -
-                a1 * vmc_leg_.lpf_y1_ - a2 * vmc_leg_.lpf_y2_;
-
-    vmc_leg_.lpf_x2_ = vmc_leg_.lpf_x1_;
-    vmc_leg_.lpf_x1_ = sample;
-    vmc_leg_.lpf_y2_ = vmc_leg_.lpf_y1_;
-    vmc_leg_.lpf_y1_ = out;
-    return out;
-  }
 
   /**
    * @brief 清零内部几何量、滤波状态和反馈。
-   *        Clear the internal geometry, the filter state and the feedback.
+   *        Clear the internal geometry, filter state and feedback.
    */
   void Reset()
   {
@@ -455,6 +408,8 @@ x  ---------> 0
     vmc_leg_.d_theta = 0;
     vmc_leg_.d_L0 = 0;
 
+    vmc_leg_.Fn = 0.0f;
+    vmc_leg_.last_Fn = 0.0f;
     vmc_leg_.lpf_x1_ = vmc_leg_.lpf_x2_ = 0.0f;
     vmc_leg_.lpf_y1_ = vmc_leg_.lpf_y2_ = 0.0f;
 
@@ -462,6 +417,24 @@ x  ---------> 0
   }
 
  private:
+  float LowpassFilter(float sample, float cut_freq, float dt)
+  {
+    const float K = cut_freq * 3.14159265f * dt;
+    const float K2 = K * K;
+    const float A0 = 1.0f + 1.41421356f * K + K2;
+    const float B = K2 / A0;
+    const float A1 = 2.0f * (K2 - 1.0f) / A0;
+    const float A2 = (1.0f - 1.41421356f * K + K2) / A0;
+
+    const float OUT = B * sample + 2.0f * B * vmc_leg_.lpf_x1_ + B * vmc_leg_.lpf_x2_ -
+                      A1 * vmc_leg_.lpf_y1_ - A2 * vmc_leg_.lpf_y2_;
+    vmc_leg_.lpf_x2_ = vmc_leg_.lpf_x1_;
+    vmc_leg_.lpf_x1_ = sample;
+    vmc_leg_.lpf_y2_ = vmc_leg_.lpf_y1_;
+    vmc_leg_.lpf_y1_ = OUT;
+    return OUT;
+  }
+
   Param param_;
   VMCFeedback feedback_;
 
