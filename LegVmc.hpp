@@ -228,7 +228,6 @@ x  ---------> 0
    */
   float GetSpringForce()
   {
-    /* 弹簧力已在 VMCsolve() 里按 θ/γ 公式算好并缓存 */
     return feedback_.spring_force;
   }
   /**
@@ -416,25 +415,40 @@ x  ---------> 0
     feedback_ = VMCFeedback{};
   }
 
- private:
+  /**
+   * @brief 二阶低通滤波，与 `GndDetector()` 共用同一组滤波状态。
+   *        Second-order low-pass filter that shares its filter state with
+   *        `GndDetector()`.
+   *
+   * @param sample 输入采样值。
+   *               Input sample.
+   * @param cut_freq 截止频率 (Hz)。
+   *                 Cut-off frequency (Hz).
+   * @param dt 采样周期 (s)。
+   *           Sampling period (s).
+   * @return 滤波输出。
+   *         Filter output.
+   */
   float LowpassFilter(float sample, float cut_freq, float dt)
   {
-    const float K = cut_freq * 3.14159265f * dt;
-    const float K2 = K * K;
-    const float A0 = 1.0f + 1.41421356f * K + K2;
-    const float B = K2 / A0;
-    const float A1 = 2.0f * (K2 - 1.0f) / A0;
-    const float A2 = (1.0f - 1.41421356f * K + K2) / A0;
+    float k = cut_freq * 3.14159265f * dt;
+    float k2 = k * k;
+    float a0 = 1.0f + 1.41421356f * k + k2;
+    float b = k2 / a0;
+    float a1 = 2.0f * (k2 - 1.0f) / a0;
+    float a2 = (1.0f - 1.41421356f * k + k2) / a0;
 
-    const float OUT = B * sample + 2.0f * B * vmc_leg_.lpf_x1_ + B * vmc_leg_.lpf_x2_ -
-                      A1 * vmc_leg_.lpf_y1_ - A2 * vmc_leg_.lpf_y2_;
+    float out = b * sample + 2.0f * b * vmc_leg_.lpf_x1_ + b * vmc_leg_.lpf_x2_ -
+                a1 * vmc_leg_.lpf_y1_ - a2 * vmc_leg_.lpf_y2_;
+
     vmc_leg_.lpf_x2_ = vmc_leg_.lpf_x1_;
     vmc_leg_.lpf_x1_ = sample;
     vmc_leg_.lpf_y2_ = vmc_leg_.lpf_y1_;
-    vmc_leg_.lpf_y1_ = OUT;
-    return OUT;
+    vmc_leg_.lpf_y1_ = out;
+    return out;
   }
 
+ private:
   Param param_;
   VMCFeedback feedback_;
 
